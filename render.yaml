@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: robo-lab-showcase
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ROBO_DATA_PATH
+        value: /var/data/store.json
+      - key: ROBO_ADMIN_USERNAME
+        sync: false
+      - key: ROBO_ADMIN_PASSCODE
+        sync: false
+    disk:
+      name: robo-lab-data
+      mountPath: /var/data
+      sizeGB: 1

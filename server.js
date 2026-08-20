@@ -8,11 +8,11 @@ const adminCredentials = require('./config/admin');
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 const dataDirectory = path.join(__dirname, 'data');
-const storePath = path.join(dataDirectory, 'store.json');
+const storePath = process.env.ROBO_DATA_PATH || path.join(dataDirectory, 'store.json');
 const adminSessions = new Set();
 const eventClients = new Set();
 
-fs.mkdirSync(dataDirectory, { recursive: true });
+fs.mkdirSync(path.dirname(storePath), { recursive: true });
 
 function readStore() {
   if (!fs.existsSync(storePath)) return null;
@@ -20,7 +20,9 @@ function readStore() {
 }
 
 function writeStore(store) {
-  fs.writeFileSync(storePath, JSON.stringify(store, null, 2));
+  const temporaryPath = `${storePath}.tmp`;
+  fs.writeFileSync(temporaryPath, JSON.stringify(store, null, 2));
+  fs.renameSync(temporaryPath, storePath);
 }
 
 function broadcastStateUpdate() {
@@ -60,11 +62,18 @@ app.put('/api/state', (req, res) => {
     return res.status(401).json({ message: 'Admin session expired. Please sign in again.' });
   }
 
-  const store = {
-    projects: Array.isArray(req.body.projects) ? req.body.projects : [],
-    members: Array.isArray(req.body.members) ? req.body.members : [],
-    reviews: Array.isArray(req.body.reviews) ? req.body.reviews : []
-  };
+  const currentStore = readStore() || { projects: [], members: [], reviews: [] };
+  const store = isAdminSave
+    ? {
+        projects: Array.isArray(req.body.projects) ? req.body.projects : currentStore.projects,
+        members: Array.isArray(req.body.members) ? req.body.members : currentStore.members,
+        reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
+      }
+    : {
+        projects: currentStore.projects,
+        members: currentStore.members,
+        reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
+      };
   writeStore(store);
   broadcastStateUpdate();
   return res.json(store);
