@@ -1,3 +1,5 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 require('dotenv').config();
@@ -5,6 +7,27 @@ const adminCredentials = require('./config/admin');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
+const dataDirectory = path.join(__dirname, 'data');
+const storePath = path.join(dataDirectory, 'store.json');
+const adminSessions = new Set();
+const eventClients = new Set();
+
+fs.mkdirSync(dataDirectory, { recursive: true });
+
+function readStore() {
+  if (!fs.existsSync(storePath)) return null;
+  return JSON.parse(fs.readFileSync(storePath, 'utf8'));
+}
+
+function writeStore(store) {
+  fs.writeFileSync(storePath, JSON.stringify(store, null, 2));
+}
+
+function broadcastStateUpdate() {
+  for (const response of eventClients) {
+    response.write('event: state-updated\ndata: {}\n\n');
+  }
+}
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
@@ -20,7 +43,43 @@ app.post('/api/auth/admin', (req, res) => {
     return res.status(401).json({ authenticated: false, message: 'Invalid administrator credentials.' });
   }
 
-  return res.json({ authenticated: true, username: adminCredentials.username });
+  const token = crypto.randomBytes(32).toString('hex');
+  adminSessions.add(token);
+  return res.json({ authenticated: true, username: adminCredentials.username, token });
+});
+
+app.get('/api/state', (req, res) => {
+  return res.json(readStore());
+});
+
+app.put('/api/state', (req, res) => {
+  const adminToken = req.get('x-admin-token');
+  const isAdminSave = req.body.userRole === 'admin';
+
+  if (isAdminSave && !adminSessions.has(adminToken)) {
+    return res.status(401).json({ message: 'Admin session expired. Please sign in again.' });
+  }
+
+  const store = {
+    projects: Array.isArray(req.body.projects) ? req.body.projects : [],
+    members: Array.isArray(req.body.members) ? req.body.members : [],
+    reviews: Array.isArray(req.body.reviews) ? req.body.reviews : []
+  };
+  writeStore(store);
+  broadcastStateUpdate();
+  return res.json(store);
+});
+
+app.get('/api/events', (req, res) => {
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive'
+  });
+  res.flushHeaders();
+  res.write('retry: 3000\n\n');
+  eventClients.add(res);
+  req.on('close', () => eventClients.delete(res));
 });
 
 app.get('/', (req, res) => {

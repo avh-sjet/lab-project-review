@@ -751,6 +751,7 @@
             members: [],
             reviews: [],
             user: { role: 'visitor', email: '' },
+            adminToken: '',
             currentView: 'home',
             selectedProjectId: null,
             adminTab: 'projects',
@@ -758,31 +759,77 @@
             reviewSearchText: ''
         };
 
-        function initStore() {
-            const storedProjects = localStorage.getItem(STORAGE_KEYS.PROJECTS);
-            const storedMembers = localStorage.getItem(STORAGE_KEYS.MEMBERS);
-            const storedReviews = localStorage.getItem(STORAGE_KEYS.REVIEWS);
+        async function initStore() {
             const storedUser = localStorage.getItem(STORAGE_KEYS.USER);
-
-            appState.projects = storedProjects ? JSON.parse(storedProjects) : SEED_PROJECTS;
-            appState.members = storedMembers ? JSON.parse(storedMembers) : SEED_MEMBERS;
-            appState.reviews = storedReviews ? JSON.parse(storedReviews) : SEED_REVIEWS;
             appState.user = storedUser ? JSON.parse(storedUser) : { role: 'visitor', email: '' };
 
-            saveState();
+            const response = await fetch('/api/state');
+            const sharedState = await response.json();
+            if (sharedState) {
+                appState.projects = sharedState.projects;
+                appState.members = sharedState.members;
+                appState.reviews = sharedState.reviews;
+            } else {
+                appState.projects = SEED_PROJECTS;
+                appState.members = SEED_MEMBERS;
+                appState.reviews = SEED_REVIEWS;
+                await saveState();
+            }
+
+            connectLiveUpdates();
+            updateUserUI();
         }
 
-        function saveState() {
-            localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(appState.projects));
-            localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(appState.members));
-            localStorage.setItem(STORAGE_KEYS.REVIEWS, JSON.stringify(appState.reviews));
-            localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(appState.user));
+        async function saveState() {
+            const response = await fetch('/api/state', {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(appState.adminToken ? { 'x-admin-token': appState.adminToken } : {})
+                },
+                body: JSON.stringify({
+                    projects: appState.projects,
+                    members: appState.members,
+                    reviews: appState.reviews,
+                    userRole: appState.user.role
+                })
+            });
+            if (!response.ok && appState.user.role === 'admin') {
+                appState.adminToken = '';
+                appState.user = { role: 'visitor', email: '' };
+                localStorage.removeItem(STORAGE_KEYS.USER);
+                alert('Your admin session expired. Please sign in again.');
+                showView('home');
+                return false;
+            }
+            if (appState.user.role !== 'visitor') {
+                localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(appState.user));
+            }
             updateUserUI();
+            return response.ok;
+        }
+
+        function connectLiveUpdates() {
+            const events = new EventSource('/api/events');
+            events.addEventListener('state-updated', async () => {
+                const response = await fetch('/api/state');
+                const sharedState = await response.json();
+                if (!sharedState) return;
+                appState.projects = sharedState.projects;
+                appState.members = sharedState.members;
+                appState.reviews = sharedState.reviews;
+                if (appState.currentView === 'project') {
+                    renderProjectDetails(appState.selectedProjectId);
+                } else if (appState.currentView === 'admin') {
+                    renderAdminDashboard();
+                } else {
+                    renderHomepage();
+                }
+            });
         }
 
         function showView(viewName, projectId = null) {
             appState.currentView = viewName;
-            
             document.getElementById('homeView').classList.add('hidden');
             document.getElementById('projectDetailsView').classList.add('hidden');
             document.getElementById('adminView').classList.add('hidden');
@@ -1147,7 +1194,7 @@
             }
         }
 
-        function handleReviewSubmit(e, projectId) {
+        async function handleReviewSubmit(e, projectId) {
             e.preventDefault();
             const rating = parseInt(document.getElementById('inputRating').value);
             const comment = document.getElementById('inputComment').value;
@@ -1162,7 +1209,12 @@
             };
 
             appState.reviews.unshift(newReview);
-            saveState();
+            const saved = await saveState();
+            if (!saved) {
+                appState.reviews = appState.reviews.filter(review => review.id !== newReview.id);
+                alert('The review could not be shared. Please try again.');
+                return;
+            }
             renderProjectDetails(projectId);
         }
 
@@ -1485,6 +1537,7 @@
 
                     const result = await response.json();
                     appState.user = { role: 'admin', email: result.username };
+                    appState.adminToken = result.token;
                     saveState();
                     closeAuthModal();
                     showView('admin');
@@ -1501,8 +1554,8 @@
             }
         }
 
-        window.addEventListener('DOMContentLoaded', () => {
-            initStore();
+        window.addEventListener('DOMContentLoaded', async () => {
+            await initStore();
             renderHomepage();
 
             // Setup signout behavior

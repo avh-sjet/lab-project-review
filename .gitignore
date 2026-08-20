@@ -7,6 +7,9 @@ node_modules/
 !.env.example
 config/*.local.js
 
+# Runtime data
+data/store.json
+
 # Logs
 *.log
 logs/
