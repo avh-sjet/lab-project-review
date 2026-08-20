@@ -1,0 +1,16 @@
+{
+  "name": "robo-lab-showcase",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ROBO-LAB robotics showcase and parent review system",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "ejs": "^3.1.10",
+    "express": "^5.1.0"
+  }
+}
