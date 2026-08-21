@@ -1,62 +1,19 @@
 const crypto = require('node:crypto');
-const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
 require('dotenv').config();
 const adminCredentials = require('./config/admin');
+const {
+  closeDatabase,
+  initializeDatabase,
+  readStore,
+  updateStore
+} = require('./database');
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
-const dataDirectory = path.join(__dirname, 'data');
-const defaultDataPath = process.env.NODE_ENV === 'production'
-  ? '/var/data/store.json'
-  : path.join(dataDirectory, 'store.json');
-const configuredDataPath = process.env.ROBO_DATA_PATH || defaultDataPath;
-const storePath = path.isAbsolute(configuredDataPath)
-  ? configuredDataPath
-  : path.resolve(__dirname, configuredDataPath);
-const backupStorePath = `${storePath}.bak`;
-const emptyStore = { projects: [], members: [], reviews: [] };
 const adminSessions = new Set();
 const eventClients = new Set();
-
-fs.mkdirSync(path.dirname(storePath), { recursive: true });
-console.log(`Persistent data store: ${storePath}`);
-
-function readStore() {
-  for (const candidatePath of [storePath, backupStorePath]) {
-    if (!fs.existsSync(candidatePath)) continue;
-
-    try {
-      const store = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
-      return {
-        projects: Array.isArray(store.projects) ? store.projects : [],
-        members: Array.isArray(store.members) ? store.members : [],
-        reviews: Array.isArray(store.reviews) ? store.reviews : []
-      };
-    } catch (error) {
-      console.error(`Unable to read ${candidatePath}: ${error.message}`);
-    }
-  }
-
-  return null;
-}
-
-function writeStore(store) {
-  const temporaryPath = `${storePath}.tmp`;
-  const serializedStore = JSON.stringify(store, null, 2);
-  const fileDescriptor = fs.openSync(temporaryPath, 'w');
-
-  try {
-    fs.writeSync(fileDescriptor, serializedStore);
-    fs.fsyncSync(fileDescriptor);
-  } finally {
-    fs.closeSync(fileDescriptor);
-  }
-
-  if (fs.existsSync(storePath)) fs.copyFileSync(storePath, backupStorePath);
-  fs.renameSync(temporaryPath, storePath);
-}
 
 function broadcastStateUpdate() {
   for (const response of eventClients) {
@@ -83,11 +40,16 @@ app.post('/api/auth/admin', (req, res) => {
   return res.json({ authenticated: true, username: adminCredentials.username, token });
 });
 
-app.get('/api/state', (req, res) => {
-  return res.json(readStore() || emptyStore);
+app.get('/api/state', async (req, res) => {
+  try {
+    return res.json(await readStore());
+  } catch (error) {
+    console.error(`Unable to read PostgreSQL state: ${error.message}`);
+    return res.status(500).json({ message: 'Unable to load data.' });
+  }
 });
 
-app.put('/api/state', (req, res) => {
+app.put('/api/state', async (req, res) => {
   const adminToken = req.get('x-admin-token');
   const isAdminSave = req.body.userRole === 'admin';
 
@@ -95,26 +57,24 @@ app.put('/api/state', (req, res) => {
     return res.status(401).json({ message: 'Admin session expired. Please sign in again.' });
   }
 
-  const currentStore = readStore() || emptyStore;
-  const store = isAdminSave
-    ? {
-        projects: Array.isArray(req.body.projects) ? req.body.projects : currentStore.projects,
-        members: Array.isArray(req.body.members) ? req.body.members : currentStore.members,
-        reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
-      }
-    : {
-        projects: currentStore.projects,
-        members: currentStore.members,
-        reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
-      };
   try {
-    writeStore(store);
+    const store = await updateStore((currentStore) => isAdminSave
+      ? {
+          projects: Array.isArray(req.body.projects) ? req.body.projects : currentStore.projects,
+          members: Array.isArray(req.body.members) ? req.body.members : currentStore.members,
+          reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
+        }
+      : {
+          projects: currentStore.projects,
+          members: currentStore.members,
+          reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
+        });
+    broadcastStateUpdate();
+    return res.json(store);
   } catch (error) {
-    console.error(`Unable to persist store: ${error.message}`);
+    console.error(`Unable to persist PostgreSQL state: ${error.message}`);
     return res.status(500).json({ message: 'Unable to save data. Please try again.' });
   }
-  broadcastStateUpdate();
-  return res.json(store);
 });
 
 app.get('/api/events', (req, res) => {
@@ -141,6 +101,26 @@ app.use((req, res) => {
   res.status(404).render('404', { pageTitle: 'ROBO-LAB | Not Found' });
 });
 
-app.listen(port, () => {
-  console.log(`ROBO-LAB server running at http://localhost:${port}`);
+async function startServer() {
+  await initializeDatabase();
+  app.listen(port, () => {
+    console.log(`ROBO-LAB server running at http://localhost:${port}`);
+  });
+}
+
+startServer().catch((error) => {
+  if (error.code === 'ENOTFOUND') {
+    console.error('Unable to start ROBO-LAB: DATABASE_URL points to a database host that cannot be resolved. Update DATABASE_URL in .env or Render.');
+  } else {
+    console.error(`Unable to start ROBO-LAB: ${error.message}`);
+  }
+  process.exitCode = 1;
 });
+
+async function shutdown() {
+  await closeDatabase();
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

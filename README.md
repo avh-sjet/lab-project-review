@@ -5,7 +5,9 @@
 - `server.js` - Express server and routes
 - `render.yaml` - Render service configuration with a persistent disk
 - `config/admin.js` - private administrator username and passcode configuration
-- `data/store.json` - server-side shared projects, members, and reviews (created at runtime)
+- `database.js` - PostgreSQL schema, migration, reads, and transactional writes
+- `scripts/migrate-json-to-postgres.js` - repeatable JSON-to-PostgreSQL migration check
+- `data/store.json` - legacy migration source; retained for verification and ignored by Git
 - `.env` - local administrator credentials; ignored by Git
 - `.env.example` - safe environment variable template
 - `views/index.ejs` - showcase view wrapper
@@ -32,6 +34,14 @@ Demo sign-in credentials:
 
 Set `ROBO_ADMIN_USERNAME` and `ROBO_ADMIN_PASSCODE` in `.env` before starting the server.
 
-Shared admin changes are stored on the server and pushed to connected parent pages in real time using Server-Sent Events. For deployment, configure `ROBO_DATA_PATH` to a mounted persistent disk, for example `/persistent/robo-lab/store.json`. A normal application filesystem is often ephemeral: suspending, redeploying, or restarting on those hosts will erase `data/store.json`. For multiple server instances, replace this file store with a shared database.
+Shared admin changes are stored in PostgreSQL and pushed to connected parent pages in real time using Server-Sent Events. Set `DATABASE_URL` in `.env` locally or in the Render service environment. The existing `data/store.json` and `data/store.json.bak` are imported once on first startup and are never deleted automatically.
 
-Render deployment: use the Blueprint from `render.yaml`. It creates a Starter web service with a 1 GB disk mounted at `/var/data` and sets `ROBO_DATA_PATH` automatically. Enter the admin username and passcode when Render prompts for the two `sync: false` variables. Persistent disks are not available on Render's free plan.
+Run the migration explicitly with:
+
+```bash
+npm run migrate
+```
+
+The migration is safe to run repeatedly. PostgreSQL is the source of truth after the first successful migration; the JSON files are retained only as an untouched backup until you verify the database contents.
+
+Render deployment: create a PostgreSQL database, copy its internal connection string into the web service's `DATABASE_URL` environment variable, and deploy the Blueprint from `render.yaml`. The app does not use the Render disk as its source of truth anymore. Enter the admin username and passcode when Render prompts for the three `sync: false` variables. Never commit `.env`, passwords, or `DATABASE_URL` to GitHub.

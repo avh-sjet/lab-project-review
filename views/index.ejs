@@ -822,6 +822,17 @@
             activeReviewStarFilter: 0,
             reviewSearchText: ''
         };
+        let projectSaveInProgress = false;
+
+        function uniqueRecords(records) {
+            const seenIds = new Set();
+            return (Array.isArray(records) ? records : []).filter((record, index) => {
+                const id = record && record.id ? String(record.id) : `record_${index}`;
+                if (seenIds.has(id)) return false;
+                seenIds.add(id);
+                return true;
+            });
+        }
 
         async function initStore() {
             const storedUser = localStorage.getItem(STORAGE_KEYS.USER);
@@ -830,9 +841,9 @@
             const response = await fetch('/api/state');
             const sharedState = await response.json();
             if (sharedState) {
-                appState.projects = sharedState.projects;
-                appState.members = sharedState.members;
-                appState.reviews = sharedState.reviews;
+                appState.projects = uniqueRecords(sharedState.projects);
+                appState.members = uniqueRecords(sharedState.members);
+                appState.reviews = uniqueRecords(sharedState.reviews);
             } else {
                 appState.projects = SEED_PROJECTS;
                 appState.members = SEED_MEMBERS;
@@ -879,9 +890,9 @@
                 const response = await fetch('/api/state');
                 const sharedState = await response.json();
                 if (!sharedState) return;
-                appState.projects = sharedState.projects;
-                appState.members = sharedState.members;
-                appState.reviews = sharedState.reviews;
+                appState.projects = uniqueRecords(sharedState.projects);
+                appState.members = uniqueRecords(sharedState.members);
+                appState.reviews = uniqueRecords(sharedState.reviews);
                 if (appState.currentView === 'project') {
                     renderProjectDetails(appState.selectedProjectId);
                 } else if (appState.currentView === 'admin') {
@@ -1430,8 +1441,14 @@
             document.getElementById('projectModal').classList.add('hidden');
         }
 
-        function saveProject(e) {
+        async function saveProject(e) {
             e.preventDefault();
+            if (projectSaveInProgress) return;
+            projectSaveInProgress = true;
+            const submitButton = document.querySelector('#projectForm button[type="submit"]');
+            if (submitButton) submitButton.disabled = true;
+
+            try {
             const editId = document.getElementById('pEditId').value;
             
             const selectedMemberCheckboxes = document.querySelectorAll('input[name="projectMembers"]:checked');
@@ -1458,10 +1475,14 @@
                 appState.projects.unshift(projectData);
             }
 
-            saveState();
-            closeProjectModal();
-            renderAdminProjects();
-            renderHomepage();
+                await saveState();
+                closeProjectModal();
+                renderAdminProjects();
+                renderHomepage();
+            } finally {
+                projectSaveInProgress = false;
+                if (submitButton) submitButton.disabled = false;
+            }
         }
 
         function deleteProject(id) {
