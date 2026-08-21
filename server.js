@@ -8,20 +8,49 @@ const adminCredentials = require('./config/admin');
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 const dataDirectory = path.join(__dirname, 'data');
-const storePath = process.env.ROBO_DATA_PATH || path.join(dataDirectory, 'store.json');
+const configuredDataPath = process.env.ROBO_DATA_PATH || path.join(dataDirectory, 'store.json');
+const storePath = path.isAbsolute(configuredDataPath)
+  ? configuredDataPath
+  : path.resolve(__dirname, configuredDataPath);
+const backupStorePath = `${storePath}.bak`;
+const emptyStore = { projects: [], members: [], reviews: [] };
 const adminSessions = new Set();
 const eventClients = new Set();
 
 fs.mkdirSync(path.dirname(storePath), { recursive: true });
 
 function readStore() {
-  if (!fs.existsSync(storePath)) return null;
-  return JSON.parse(fs.readFileSync(storePath, 'utf8'));
+  for (const candidatePath of [storePath, backupStorePath]) {
+    if (!fs.existsSync(candidatePath)) continue;
+
+    try {
+      const store = JSON.parse(fs.readFileSync(candidatePath, 'utf8'));
+      return {
+        projects: Array.isArray(store.projects) ? store.projects : [],
+        members: Array.isArray(store.members) ? store.members : [],
+        reviews: Array.isArray(store.reviews) ? store.reviews : []
+      };
+    } catch (error) {
+      console.error(`Unable to read ${candidatePath}: ${error.message}`);
+    }
+  }
+
+  return null;
 }
 
 function writeStore(store) {
   const temporaryPath = `${storePath}.tmp`;
-  fs.writeFileSync(temporaryPath, JSON.stringify(store, null, 2));
+  const serializedStore = JSON.stringify(store, null, 2);
+  const fileDescriptor = fs.openSync(temporaryPath, 'w');
+
+  try {
+    fs.writeSync(fileDescriptor, serializedStore);
+    fs.fsyncSync(fileDescriptor);
+  } finally {
+    fs.closeSync(fileDescriptor);
+  }
+
+  if (fs.existsSync(storePath)) fs.copyFileSync(storePath, backupStorePath);
   fs.renameSync(temporaryPath, storePath);
 }
 
@@ -51,7 +80,7 @@ app.post('/api/auth/admin', (req, res) => {
 });
 
 app.get('/api/state', (req, res) => {
-  return res.json(readStore());
+  return res.json(readStore() || emptyStore);
 });
 
 app.put('/api/state', (req, res) => {
@@ -62,7 +91,7 @@ app.put('/api/state', (req, res) => {
     return res.status(401).json({ message: 'Admin session expired. Please sign in again.' });
   }
 
-  const currentStore = readStore() || { projects: [], members: [], reviews: [] };
+  const currentStore = readStore() || emptyStore;
   const store = isAdminSave
     ? {
         projects: Array.isArray(req.body.projects) ? req.body.projects : currentStore.projects,
@@ -74,7 +103,12 @@ app.put('/api/state', (req, res) => {
         members: currentStore.members,
         reviews: Array.isArray(req.body.reviews) ? req.body.reviews : currentStore.reviews
       };
-  writeStore(store);
+  try {
+    writeStore(store);
+  } catch (error) {
+    console.error(`Unable to persist store: ${error.message}`);
+    return res.status(500).json({ message: 'Unable to save data. Please try again.' });
+  }
   broadcastStateUpdate();
   return res.json(store);
 });

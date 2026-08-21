@@ -8,7 +8,9 @@ node_modules/
 config/*.local.js
 
 # Runtime data
-data/store.json
+data/*.json
+data/*.json.bak
+data/*.json.tmp
 
 # Logs
 *.log
