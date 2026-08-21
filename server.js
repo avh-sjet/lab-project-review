@@ -8,7 +8,10 @@ const adminCredentials = require('./config/admin');
 const app = express();
 const port = Number(process.env.PORT) || 3000;
 const dataDirectory = path.join(__dirname, 'data');
-const configuredDataPath = process.env.ROBO_DATA_PATH || path.join(dataDirectory, 'store.json');
+const defaultDataPath = process.env.NODE_ENV === 'production'
+  ? '/var/data/store.json'
+  : path.join(dataDirectory, 'store.json');
+const configuredDataPath = process.env.ROBO_DATA_PATH || defaultDataPath;
 const storePath = path.isAbsolute(configuredDataPath)
   ? configuredDataPath
   : path.resolve(__dirname, configuredDataPath);
@@ -18,6 +21,7 @@ const adminSessions = new Set();
 const eventClients = new Set();
 
 fs.mkdirSync(path.dirname(storePath), { recursive: true });
+console.log(`Persistent data store: ${storePath}`);
 
 function readStore() {
   for (const candidatePath of [storePath, backupStorePath]) {
